@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>The Curse of Bhangarh — Fort Exploration</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080b10;color:#fff;font-family:system-ui,Arial}
+#game{position:fixed;inset:0}canvas{display:block;width:100%;height:100%;touch-action:none}
+#hud{position:fixed;inset:0;pointer-events:none}
+#brand{position:absolute;top:14px;left:14px;text-shadow:0 2px 8px #000;letter-spacing:2px;font-size:clamp(14px,3.5vw,20px);font-weight:800}
+#objective{position:absolute;top:44px;left:15px;font-size:14px;text-shadow:0 2px 6px #000}
+#hint{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);padding:12px 18px;border:1px solid #a98a60;border-radius:12px;background:#090b0ddd;text-align:center;max-width:80%;font-size:15px;line-height:1.35;transition:opacity .5s}
+#cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:25px;color:#eee;text-shadow:0 0 5px #000}
+#controls{position:absolute;inset:auto 0 18px 0;height:165px;pointer-events:none}
+#stick{position:absolute;left:22px;bottom:18px;width:116px;height:116px;border:3px solid #ddd8;border-radius:50%;background:#5555;pointer-events:auto;touch-action:none}
+#nub{position:absolute;left:35px;top:35px;width:42px;height:42px;border:2px solid #fff;border-radius:50%;background:#aaa9}
+.buttons{position:absolute;right:16px;bottom:20px;display:flex;flex-direction:column;gap:9px;pointer-events:auto}
+button{border:1px solid #d7c4a0;background:#10141ddd;color:white;border-radius:13px;padding:12px 15px;font-weight:800;font-size:13px;min-width:128px;box-shadow:0 3px 12px #0008}
+button:active{background:#74532e}
+#help{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;color:#ddd;text-shadow:0 2px 4px #000}
+#toast{position:absolute;left:50%;top:18%;transform:translateX(-50%);background:#080b10dd;border:1px solid #bd9b66;border-radius:10px;padding:10px 15px;display:none;text-align:center}
+#loading{position:fixed;inset:0;display:grid;place-items:center;background:#080b10;z-index:5;color:#d8bd8c}
+@media(min-width:700px){#stick{width:140px;height:140px}#nub{left:44px;top:44px;width:46px;height:46px}.buttons{right:28px}}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="loading">THE CURSE OF BHANGARH<br><small>Entering the abandoned fort…</small></div>
+<div id="hud">
+ <div id="brand">THE CURSE OF BHANGARH</div>
+ <div id="objective">Keys found: <b id="keys">0 / 3</b> &nbsp; • &nbsp; Explore the fort</div>
+ <div id="hint">You entered the abandoned fort.<br>Find 3 keys and escape.<br><small>Drag the screen to look around.</small></div>
+ <div id="cross">+</div><div id="toast"></div>
+ <div id="controls">
+  <div id="stick"><div id="nub"></div></div>
+  <div class="buttons">
+   <button id="interact">INTERACT</button>
+   <button id="flash">FLASHLIGHT: OFF</button>
+  </div>
+  <div id="help">Joystick: move • Drag screen: look around</div>
+ </div>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const root=document.getElementById('game');
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x090e18);
+scene.fog=new THREE.FogExp2(0x111722,0.014);
+const camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.1,240);
+camera.position.set(0,1.7,18);
+const renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.15;
+root.appendChild(renderer.domElement);
+
+const mat=(color,rough=.9,metal=0)=>new THREE.MeshStandardMaterial({color,roughness:rough,metalness:metal});
+const sandstone=mat(0x94734f),lightStone=mat(0xb08c61),darkStone=mat(0x514638),roadMat=mat(0x39342e),trim=mat(0x6e5238),wood=mat(0x392419),iron=mat(0x292b2c,.55,.45);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(220,220),mat(0x24251f));ground.rotation.x=-Math.PI/2;ground.position.y=-.08;ground.receiveShadow=true;scene.add(ground);
+
+// moon and sky lighting
+const hemi=new THREE.HemisphereLight(0x9eabc9,0x302519,1.15);scene.add(hemi);
+const moon=new THREE.DirectionalLight(0x9bb8ef,1.15);moon.position.set(-28,45,-22);moon.castShadow=true;moon.shadow.mapSize.set(1024,1024);moon.shadow.camera.left=-55;moon.shadow.camera.right=55;moon.shadow.camera.top=55;moon.shadow.camera.bottom=-55;scene.add(moon);
+const moonBall=new THREE.Mesh(new THREE.SphereGeometry(3,16,12),new THREE.MeshBasicMaterial({color:0xdce6f5}));moonBall.position.set(-34,42,-70);scene.add(moonBall);
+
+function box(x,y,z,sx,sy,sz,m= sandstone,shadow=true){const o=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),m);o.position.set(x,y,z);o.castShadow=shadow;o.receiveShadow=true;scene.add(o);return o}
+function cylinder(x,y,z,rt,rb,h,m= sandstone,seg=10){const o=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg),m);o.position.set(x,y,z);o.castShadow=true;o.receiveShadow=true;scene.add(o);return o}
+function arch(x,z,w=4,h=4,depth=.9){
+ // thick facade and dark arched opening, decorative pillars
+ box(x-w/2-.28,h/2,z, .55,h,depth,lightStone);
+ box(x+w/2+.28,h/2,z, .55,h,depth,lightStone);
+ box(x,h-.2,z,w+.9,.55,depth,lightStone);
+ const curve=new THREE.Mesh(new THREE.TorusGeometry(w/2,.28,8,24,Math.PI),lightStone);
+ curve.rotation.z=Math.PI;curve.position.set(x,h-.15,z+depth*.03);scene.add(curve);
+ box(x-w/2-.05,.65,z, .22,1.3,depth+.1,trim);
+ box(x+w/2+.05,.65,z, .22,1.3,depth+.1,trim);
+}
+function wall(x,z,len,axis='x',height=5){
+ if(axis==='x'){box(x,height/2,z,len,height,1.2,sandstone);for(let i=-len/2+1;i<len/2;i+=2.5)box(x+i,height+.35,z,.8,.7,1.35,lightStone)}
+ else{box(x,height/2,z,1.2,height,len,sandstone);for(let i=-len/2+1;i<len/2;i+=2.5)box(x,height+.35,z,1.35,.7,.8,lightStone)}
+}
+function tower(x,z,r=3,h=9){
+ cylinder(x,h/2,z,r,r*1.12,h,sandstone,12);
+ cylinder(x,h+.15,z,r*1.13,r*1.13,.45,lightStone,12);
+ for(let a=0;a<8;a++){let ang=a*Math.PI/4;box(x+Math.cos(ang)*r*.83,h+.65,z+Math.sin(ang)*r*.83,.7,1,.7,lightStone)}
+ for(let y=2;y<h-1;y+=2.5)box(x,y,z,r*1.01,.22,r*1.01,darkStone,false);
+}
+// broad stone road and central courtyard
+box(0,-.005,0,13,.08,78,roadMat,false);
+for(let z=-35;z<38;z+=4){box(0,.045,z,12,.035,.09,trim,false)}
+for(let x=-5.7;x<=5.7;x+=1.9)for(let z=-34;z<=34;z+=4)box(x,.06,z,.07,.025,.07,lightStone,false);
+
+// perimeter walls, side wings and ruined sections
+wall(0,-38,90,'x',6);wall(0,39,90,'x',6);wall(-24,0,78,'z',6);wall(24,0,78,'z',6);
+wall(-12,-18,30,'z',4.7);wall(12,-18,30,'z',4.7);
+wall(-12,18,30,'z',4.7);wall(12,18,30,'z',4.7);
+wall(0,-18,24,'x',4.7);wall(0,18,24,'x',4.7);
+tower(-23,-37);tower(23,-37);tower(-23,37);tower(23,37);
+tower(-12,-18,2.1,7);tower(12,-18,2.1,7);tower(-12,18,2.1,7);tower(12,18,2.1,7);
+// central gate and interior arches
+arch(0,-37,7,5,1.5);arch(0,-18,5,4.5,1.2);arch(0,18,5,4.5,1.2);arch(0,37,7,5,1.5);
+// courtyard side rooms with door openings, pillars, partial broken walls
+for(const side of [-1,1]){
+ for(let z=-29;z<=29;z+=12){
+  const x=side*17;
+  box(x,2.2,z,9,4.4,1,sandstone);
+  box(x-side*4.5,2.2,z+4.2,1,4.4,8,lightStone);
+  box(x+side*4.5,2.2,z+4.2,1,4.4,8,lightStone);
+  box(x,4.5,z+4.2,9,.5,8,lightStone);
+  // room interior pillars
+  for(let px of [-2.8,2.8])cylinder(x+px,1.8,z+2.5,.35,.45,3.6,trim,8);
+  // door dark opening
+  box(x,1.8,z-.55,2.2,3.6,.12,wood,false);
+ }
+}
+// broken wall stubs and scattered stones
+for(let i=0;i<24;i++){
+ let x=((i*17)%43)-21,z=((i*29)%67)-33;
+ if(Math.abs(x)<7)continue;
+ box(x,.55,z,2.5,.9,1.2,i%2?darkStone:trim);
+}
+for(let i=0;i<18;i++){
+ let x=((i*13)%40)-20,z=((i*19)%70)-35;
+ const pillar=cylinder(x,1.4,z,.38,.48,2.8,lightStone,8);pillar.rotation.z=(i%2?.08:-.1);
+}
+
+// torches: animated flame meshes and warm point lights
+const torches=[];
+function torch(x,z,wallSide=0){
+ const y=2.4;
+ const holder=cylinder(x,y,z,.09,.12,.65,iron,8);holder.rotation.z=.25;
+ const flame=new THREE.Mesh(new THREE.SphereGeometry(.22,8,8),new THREE.MeshBasicMaterial({color:0xff8b22}));
+ flame.scale.set(.72,1.55,.72);flame.position.set(x,y+.48,z);scene.add(flame);
+ const glow=new THREE.PointLight(0xff8a32,2.2,10,2);glow.position.set(x,y+.6,z);scene.add(glow);
+ const halo=new THREE.Mesh(new THREE.SphereGeometry(.42,8,8),new THREE.MeshBasicMaterial({color:0xff6a16,transparent:true,opacity:.13}));halo.position.copy(flame.position);scene.add(halo);
+ torches.push({flame,glow,halo,seed:Math.random()*10});
+}
+for(let z=-32;z<=32;z+=8){torch(-10,z);torch(10,z)}
+for(let z=-28;z<=28;z+=14){torch(-22,z);torch(22,z)}
+for(let x=-18;x<=18;x+=9){torch(x,-36);torch(x,36)}
+// a few lanterns
+for(const [x,z] of [[-5,-7],[5,8],[-17,14],[17,-14]]){
+ const pole=cylinder(x,1.5,z,.07,.1,3,iron,8);
+ const lamp=new THREE.Mesh(new THREE.BoxGeometry(.55,.65,.55),new THREE.MeshStandardMaterial({color:0xffbd62,emissive:0xff7a1a,emissiveIntensity:1.4}));lamp.position.set(x,3.1,z);scene.add(lamp);
+ const l=new THREE.PointLight(0xffa34a,1.5,9);l.position.set(x,3,z);scene.add(l);torches.push({glow:l,seed:Math.random()*10});
+}
+
+// trees and dry shrubs around the fort courtyard
+const bark=mat(0x33271e),leaf=mat(0x202b21);
+function tree(x,z,s=1){
+ cylinder(x,1.7*s,z,.28*s,.42*s,3.4*s,bark,7);
+ for(let i=0;i<5;i++){const c=new THREE.Mesh(new THREE.IcosahedronGeometry((1.1-i*.09)*s,0),leaf);c.position.set(x+(i%2-.5)*.55*s,3.3*s+(i%3)*.55*s,z+(i%2-.5)*.5*s);c.scale.set(1,.85,1);scene.add(c)}
+}
+tree(-20,-8,1.1);tree(20,9,1.2);tree(-20,25,.8);tree(20,-25,.9);
+for(let i=0;i<28;i++){let x=((i*23)%58)-29,z=((i*31)%82)-41;if(Math.abs(x)<12)continue;const s=.4+(i%4)*.12;const shrub=new THREE.Mesh(new THREE.IcosahedronGeometry(s,0),leaf);shrub.position.set(x,s*.55,z);scene.add(shrub)}
+
+// keys visible along the path
+const keyObjects=[];
+function makeKey(x,z){
+ const g=new THREE.Group();
+ const ring=new THREE.Mesh(new THREE.TorusGeometry(.28,.07,8,16),new THREE.MeshStandardMaterial({color:0xe8b64e,metalness:.75,roughness:.25,emissive:0x4a2600}));ring.position.y=.35;g.add(ring);
+ const shaft=new THREE.Mesh(new THREE.CylinderGeometry(.055,.055,.62,8),mat(0xe8b64e,.3,.8));shaft.position.set(0,.02,0);g.add(shaft);
+ const tooth=new THREE.Mesh(new THREE.BoxGeometry(.24,.09,.08),mat(0xe8b64e,.3,.8));tooth.position.set(.13,-.18,0);g.add(tooth);
+ g.position.set(x,.3,z);scene.add(g);keyObjects.push(g);
+}
+makeKey(-3,-11);makeKey(3,7);makeKey(-3,29);
+
+// exit gate
+box(0,2.4,37,5,4.8,.55,wood);
+for(let x=-2.2;x<=2.2;x+=.75)box(x,2.4,36.65,.12,4.7,.18,iron);
+const exitGlow=new THREE.PointLight(0x72b88b,1.1,8);exitGlow.position.set(0,2,34);scene.add(exitGlow);
+
+// player and flashlight
+const player={x:0,z:23,yaw:Math.PI,pitch:0,speed:7};
+camera.position.set(player.x,1.7,player.z);
+const flashlight=new THREE.SpotLight(0xdce8ff,0,25,Math.PI/7,.45,1.2);camera.add(flashlight);flashlight.position.set(0,0,0);flashlight.target.position.set(0,0,-1);camera.add(flashlight.target);scene.add(camera);
+let flashlightOn=false,found=0;
+const keysEl=document.getElementById('keys'),hint=document.getElementById('hint'),toast=document.getElementById('toast');
+function say(t){toast.textContent=t;toast.style.display='block';clearTimeout(say.timer);say.timer=setTimeout(()=>toast.style.display='none',2200)}
+document.getElementById('flash').onclick=()=>{flashlightOn=!flashlightOn;flashlight.intensity=flashlightOn?3.2:0;document.getElementById('flash').textContent='FLASHLIGHT: '+(flashlightOn?'ON':'OFF')};
+document.getElementById('interact').onclick=()=>{
+ let nearest=-1,dist=3.2;
+ keyObjects.forEach((k,i)=>{if(k.visible){let d=Math.hypot(k.position.x-player.x,k.position.z-player.z);if(d<dist){dist=d;nearest=i}}});
+ if(nearest>=0){keyObjects[nearest].visible=false;found++;keysEl.textContent=found+' / 3';say('You found an old fort key.');}
+ else if(Math.hypot(player.x,player.z-37)<4){if(found===3){say('The gate unlocks… You escaped the fort!');hint.innerHTML='ESCAPED… FOR NOW.<br><small>Refresh to play again.</small>';hint.style.opacity=1;}else say('The gate is locked. Find all 3 keys.');}
+ else say('Nothing to interact with. Search the courtyard and rooms.');
+};
+
+// joystick and touch look
+let joy={x:0,y:0},joyId=null,lookId=null,lastX=0,lastY=0;
+const stick=document.getElementById('stick'),nub=document.getElementById('nub');
+stick.addEventListener('pointerdown',e=>{joyId=e.pointerId;stick.setPointerCapture(joyId);moveJoy(e)});
+stick.addEventListener('pointermove',e=>{if(e.pointerId===joyId)moveJoy(e)});
+function moveJoy(e){const r=stick.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;let dx=e.clientX-cx,dy=e.clientY-cy,m=Math.hypot(dx,dy),max=42;if(m>max){dx=dx/m*max;dy=dy/m*max}joy.x=dx/max;joy.y=dy/max;nub.style.transform=`translate(${dx}px,${dy}px)`}
+function endJoy(e){if(e.pointerId===joyId){joyId=null;joy.x=joy.y=0;nub.style.transform='translate(0,0)'}}
+stick.addEventListener('pointerup',endJoy);stick.addEventListener('pointercancel',endJoy);
+renderer.domElement.addEventListener('pointerdown',e=>{if(e.clientX<150&&e.clientY>innerHeight-200)return;lookId=e.pointerId;lastX=e.clientX;lastY=e.clientY;renderer.domElement.setPointerCapture(lookId)});
+renderer.domElement.addEventListener('pointermove',e=>{if(e.pointerId!==lookId)return;const dx=e.clientX-lastX,dy=e.clientY-lastY;lastX=e.clientX;lastY=e.clientY;player.yaw-=dx*.004;player.pitch=Math.max(-.9,Math.min(.9,player.pitch-dy*.003));});
+renderer.domElement.addEventListener('pointerup',e=>{if(e.pointerId===lookId)lookId=null});
+addEventListener('keydown',e=>{if(e.key==='w'||e.key==='ArrowUp')joy.y=-1;if(e.key==='s'||e.key==='ArrowDown')joy.y=1;if(e.key==='a'||e.key==='ArrowLeft')joy.x=-1;if(e.key==='d'||e.key==='ArrowRight')joy.x=1;if(e.key==='f')document.getElementById('flash').click();if(e.key==='e')document.getElementById('interact').click()});
+addEventListener('keyup',e=>{if(['w','s','ArrowUp','ArrowDown'].includes(e.key))joy.y=0;if(['a','d','ArrowLeft','ArrowRight'].includes(e.key))joy.x=0});
+
+// invisible boundary collision against perimeter and interior wall strips
+function blocked(x,z){
+ if(x<-21.7||x>21.7||z<-35.8||z>35.8)return true;
+ // internal wall lines, allow central gate passages
+ if(Math.abs(z+18)<.9 && Math.abs(x)>3.3 && Math.abs(x)<22)return true;
+ if(Math.abs(z-18)<.9 && Math.abs(x)>3.3 && Math.abs(x)<22)return true;
+ if(Math.abs(x+12)<.8 && Math.abs(z)<31)return true;
+ if(Math.abs(x-12)<.8 && Math.abs(z)<31)return true;
+ return false;
+}
+const clock=new THREE.Clock();
+function animate(){
+ requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04),t=clock.elapsedTime;
+ // flame flicker
+ torches.forEach(o=>{let f=.85+Math.sin(t*9+o.seed)*.13+Math.sin(t*17+o.seed)*.07;if(o.glow)o.glow.intensity=(o.glow.userData.base||2)*f;if(o.flame)o.flame.scale.y=1.4+f*.2;if(o.halo)o.halo.material.opacity=.09+f*.035});
+ // movement relative to camera direction
+ let forward=-joy.y,strafe=joy.x;const mag=Math.hypot(forward,strafe);if(mag>1){forward/=mag;strafe/=mag}
+ const dx=(Math.sin(player.yaw)*forward+Math.cos(player.yaw)*strafe)*player.speed*dt;
+ const dz=(Math.cos(player.yaw)*forward-Math.sin(player.yaw)*strafe)*player.speed*dt;
+ if(!blocked(player.x+dx,player.z))player.x+=dx;
+ if(!blocked(player.x,player.z+dz))player.z+=dz;
+ camera.position.set(player.x,1.7,player.z);
+ camera.rotation.order='YXZ';camera.rotation.y=player.yaw;camera.rotation.x=player.pitch;
+ keyObjects.forEach((k,i)=>{if(k.visible){k.rotation.y=t*1.1;k.position.y=.3+Math.sin(t*2+i)*.12}});
+ // soft ambient flicker and gentle camera bob while moving
+ if(mag>.05)camera.position.y=1.7+Math.sin(t*10)*.025;
+ renderer.render(scene,camera);
+}
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,1.5))});
+document.getElementById('loading').style.display='none';
+animate();
+setTimeout(()=>{hint.style.opacity=0},6500);
+</script>
+</body>
+</html>
